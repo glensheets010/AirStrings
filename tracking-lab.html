@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#080d19">
+<title>AirStrings — Hand Tracking Lab V2</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui,sans-serif;background:#080d19;color:#edf5ff}*{box-sizing:border-box}body{margin:0 auto;padding:16px;max-width:980px}header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 0 14px}h1{font-size:1.35rem;letter-spacing:.13em;color:#65f5df;margin:0}.tag,.panel{background:#111a2c;border:1px solid #263957;border-radius:16px;padding:12px}.tag{font-size:.8rem;color:#aabbd4}.stage{position:relative;overflow:hidden;border:1px solid #2b3d5b;border-radius:20px;background:#030711;aspect-ratio:4/3}video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}canvas{pointer-events:none}.empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;background:#080d19d9;color:#b9c8dc}.controls{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}button{min-height:48px;padding:12px 18px;border:0;border-radius:13px;font-weight:750;background:linear-gradient(120deg,#55eddb,#7da8ff);color:#07101b}button.secondary{background:#19253d;border:1px solid #354a6d;color:#eef5ff}button:disabled{opacity:.45}.status{min-height:28px;color:#ffb6c2;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}.panel strong{display:block;font-size:1.4rem;color:#65f5df}.muted{color:#9eafc8;font-size:.88rem;line-height:1.5}.good{color:#75f1c9}.warn{color:#ffc77d}@media(max-width:600px){body{padding:11px}.stage{aspect-ratio:3/4}.grid{grid-template-columns:1fr 1fr}.panel:last-child{grid-column:1/-1}}
+</style>
+</head>
+<body>
+<header><h1>AIRSTRINGS / TRACKING LAB</h1><span class="tag" id="state">ENGINE OFF</span></header>
+<div class="stage"><video id="video" autoplay playsinline muted></video><canvas id="canvas"></canvas><div class="empty" id="empty"><div><div style="font-size:2.8rem;color:#65f5df">◎</div><h2>TRACKING ENGINE V2</h2><p>Start the camera, then hold one or both hands clearly in view.</p></div></div></div>
+<div class="controls"><button id="start">Start tracking</button><button class="secondary" id="stop" disabled>Stop</button><button class="secondary" id="reset" disabled>Reset diagnostics</button></div>
+<div class="status" id="status" role="status" aria-live="polite">Ready. Camera permission is requested only after you press Start.</div>
+<div class="grid">
+ <section class="panel"><div class="muted">HANDS DETECTED</div><strong id="hands">0 / 2</strong></section>
+ <section class="panel"><div class="muted">LANDMARKS</div><strong id="landmarks">0 / 42</strong></section>
+ <section class="panel"><div class="muted">FRAME RATE</div><strong id="fps">—</strong></section>
+</div>
+<section class="panel" style="margin-top:10px"><b>Live diagnostics</b><p class="muted" id="detail">Waiting for camera and model.</p><p class="muted">V2 separates camera lifecycle, MediaPipe inference, hand assignment, landmark smoothing and gesture state. A missed detection does not stop the frame loop. No hand is discarded by an arbitrary size or finger-extension filter.</p></section>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js"></script>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const video=$('video'),canvas=$('canvas'),ctx=canvas.getContext('2d',{alpha:true});
+const startBtn=$('start'),stopBtn=$('stop'),resetBtn=$('reset'),status=$('status'),state=$('state'),empty=$('empty');
+const handsOut=$('hands'),landmarksOut=$('landmarks'),fpsOut=$('fps'),detail=$('detail');
+const LINKS=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[0,17],[17,18],[18,19],[19,20],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17]];
+const COLORS=['#65f5df','#ffbd75'];
+const CFG={smooth:.38,pinchOn:.42,pinchOff:.58,trackGate:.24,staleMs:650};
+let stream=null,engine=null,raf=0,running=false,inferenceBusy=false,lastFrame=0,frames=0,fpsAt=0,fps=0,tracks=[],nextId=1,seenHands=0,totalLandmarks=0;
+function say(message){status.textContent=message}
+function resize(){const w=video.videoWidth||640,h=video.videoHeight||480;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}}
+function xy(l){return{x:l.x*canvas.width,y:l.y*canvas.height}}
+function distance(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+function centerOf(lm){return{x:(lm[0].x+lm[5].x+lm[9].x+lm[13].x+lm[17].x)/5,y:(lm[0].y+lm[5].y+lm[9].y+lm[13].y+lm[17].y)/5}}
+function smooth(previous,current){if(!previous)return current.map(p=>({...p}));return current.map((p,i)=>({x:previous[i].x+(p.x-previous[i].x)*CFG.smooth,y:previous[i].y+(p.y-previous[i].y)*CFG.smooth,z:(previous[i].z||0)+((p.z||0)-(previous[i].z||0))*CFG.smooth}))}
+function assignHands(raw,now){
+ const available=tracks.filter(t=>now-t.lastSeen<CFG.staleMs),used=new Set(),out=[];
+ for(const lm of raw){
+  const c=centerOf(lm);let best=null,bestD=CFG.trackGate;
+  for(const t of available){if(used.has(t.id))continue;const d=distance(c,t.center);if(d<bestD){best=t;bestD=d}}
+  if(!best){best={id:nextId++,center:c,landmarks:null,lastSeen:now,pinched:false,anchor:null};tracks.push(best)}
+  used.add(best.id);best.center=c;best.lastSeen=now;best.landmarks=smooth(best.landmarks,lm);out.push(best);
+ }
+ tracks=tracks.filter(t=>now-t.lastSeen<CFG.staleMs);
+ return out;
+}
+function pinchState(track){
+ const p=track.landmarks,span=distance(p[5],p[17])||.001,gap=distance(p[4],p[8])/span;
+ if(!track.pinched&&gap<CFG.pinchOn){track.pinched=true;track.anchor={x:p[8].x,y:p[8].y}}
+ else if(track.pinched&&gap>CFG.pinchOff){track.pinched=false;track.anchor=null}
+ return {pinched:track.pinched,gap};
+}
+function draw(results){
+ resize();ctx.clearRect(0,0,canvas.width,canvas.height);
+ const raw=results.multiHandLandmarks||[],now=performance.now(),active=assignHands(raw,now);
+ seenHands=active.length;totalLandmarks=active.reduce((n,t)=>n+t.landmarks.length,0);
+ for(let i=0;i<active.length;i++){
+  const t=active[i],p=t.landmarks.map(xy),color=COLORS[(t.id-1)%COLORS.length],gesture=pinchState(t);
+  ctx.lineWidth=Math.max(3,canvas.width*.005);ctx.strokeStyle=color;ctx.lineCap='round';
+  for(const [a,b] of LINKS){ctx.beginPath();ctx.moveTo(p[a].x,p[a].y);ctx.lineTo(p[b].x,p[b].y);ctx.stroke()}
+  for(let j=0;j<p.length;j++){ctx.beginPath();ctx.arc(p[j].x,p[j].y,j===4||j===8?Math.max(7,canvas.width*.011):Math.max(3,canvas.width*.005),0,Math.PI*2);ctx.fillStyle=(j===4||j===8)?'#fff':color;ctx.fill()}
+  if(gesture.pinched){ctx.beginPath();ctx.moveTo(p[4].x,p[4].y);ctx.lineTo(p[8].x,p[8].y);ctx.strokeStyle='#ff4d8b';ctx.lineWidth=Math.max(4,canvas.width*.007);ctx.stroke()}
+  ctx.fillStyle='#fff';ctx.font='bold 16px system-ui';ctx.fillText('HAND '+t.id+(gesture.pinched?' · PINCH':''),Math.max(8,p[0].x-30),Math.max(22,p[0].y-18));
+ }
+ handsOut.textContent=seenHands+' / 2';landmarksOut.textContent=totalLandmarks+' / 42';
+ detail.textContent=raw.length+' raw detection(s); '+active.length+' tracked hand(s); '+totalLandmarks+' landmark points. '+(active.length?'Tracking live.':'No hands in frame — the engine is still running.');
+}
+function onResults(results){try{draw(results)}catch(e){console.error('Render error',e);say('Render error: '+e.message)}}
+async function tick(){
+ if(!running)return;
+ raf=requestAnimationFrame(tick);
+ if(inferenceBusy||video.readyState<2)return;
+ inferenceBusy=true;
+ try{await engine.send({image:video})}
+ catch(e){console.error('Inference error',e);say('Tracking hiccup — retrying: '+e.message)}
+ finally{inferenceBusy=false}
+ const now=performance.now();frames++;
+ if(now-fpsAt>=1000){fps=frames*1000/(now-fpsAt);frames=0;fpsAt=now;fpsOut.textContent=Math.round(fps)+' fps'}
+}
+async function start(){
+ if(running)return;
+ startBtn.disabled=true;startBtn.textContent='Starting…';say('Checking camera and tracking model…');state.textContent='STARTING';
+ try{
+  if(!window.isSecureContext)throw new Error('Use the HTTPS GitHub Pages site in Chrome.');
+  if(!navigator.mediaDevices?.getUserMedia)throw new Error('This browser does not provide camera access.');
+  if(!window.Hands)throw new Error('MediaPipe failed to load. Check your connection and reload.');
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'user'},width:{ideal:960},height:{ideal:720},frameRate:{ideal:30,max:30}}});
+  video.srcObject=stream;await video.play();
+  if(!video.videoWidth)await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Camera video did not become ready.')),10000);video.addEventListener('loadedmetadata',()=>{clearTimeout(timer);resolve()},{once:true})});
+  resize();
+  engine=new Hands({locateFile:file=>'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/'+file});
+  engine.setOptions({maxNumHands:2,modelComplexity:1,minDetectionConfidence:.5,minTrackingConfidence:.5});
+  engine.onResults(onResults);
+  await Promise.race([engine.initialize(),new Promise((_,reject)=>setTimeout(()=>reject(new Error('MediaPipe initialization timed out.')),25000))]);
+  running=true;lastFrame=performance.now();fpsAt=lastFrame;empty.style.display='none';
+  startBtn.textContent='Tracking live';startBtn.disabled=true;stopBtn.disabled=false;resetBtn.disabled=false;state.textContent='ENGINE LIVE';state.classList.add('good');
+  say('Ready. Show one or both hands to the camera.');raf=requestAnimationFrame(tick);
+ }catch(e){console.error(e);say((e.name||'Error')+': '+e.message);await shutdown(false);startBtn.disabled=false;startBtn.textContent='Try again';state.textContent='ENGINE OFF'}
+}
+async function shutdown(showOverlay=true){
+ running=false;if(raf)cancelAnimationFrame(raf);raf=0;inferenceBusy=false;
+ try{engine?.close()}catch(e){console.warn('Model close:',e)}engine=null;
+ if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+ video.srcObject=null;tracks=[];seenHands=0;totalLandmarks=0;ctx.clearRect(0,0,canvas.width,canvas.height);
+ stopBtn.disabled=true;startBtn.disabled=false;startBtn.textContent='Start tracking';state.textContent='ENGINE OFF';state.classList.remove('good');
+ if(showOverlay)empty.style.display='grid';
+}
+startBtn.addEventListener('click',start);stopBtn.addEventListener('click',()=>{shutdown();say('Camera stopped. Ready to start again.')});
+resetBtn.addEventListener('click',()=>{tracks=[];frames=0;fpsAt=performance.now();fpsOut.textContent='—';handsOut.textContent='0 / 2';landmarksOut.textContent='0 / 42';say('Tracking identities and diagnostics reset. Inference remains active.')});
+window.addEventListener('pagehide',()=>{running=false;if(raf)cancelAnimationFrame(raf);stream?.getTracks().forEach(t=>t.stop())});
+})();
+</script>
+</body>
+</html>
