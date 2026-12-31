@@ -122,9 +122,10 @@ async function frame(){
      }
     });
    }
-   // Full-frame fallback is important when the body wrist estimate is off-screen
-   // or the wrist crop misses the palm. It also lets us compare crop vs full view.
-   if(!detections.length){
+   // Periodic full-frame scan supplements wrist crops, even when a crop
+   // reports something: the crop can lock onto a false/partial hand region.
+   const fullFrameCheck=(Math.floor(performance.now()/120)%3===0);
+   if(!detections.length||fullFrameCheck){
     const fullHands=await handDetector.estimateHands(video,{flipHorizontal:false});
     for(const hand of fullHands){
      detections.push({keypoints:(hand.keypoints||[]).map(p=>({
@@ -146,7 +147,7 @@ async function frame(){
    scanRegions=crops.map(c=>c.region);
    draw({multiHandLandmarks:trackedHands,multiHandedness:trackedLabels},poseArray(poses));
    const count=trackedHands.length;
-   say(count?'FINGERS TRACKED: '+count+' hand · 21 landmarks · motion prediction active · 120ms target.':'Body wrists: '+crops.length+' · raw hand detections: '+detections.length+' · tracked hands: 0. Hold palm toward camera.');
+   say(count?'FINGERS TRACKED: '+count+' hand · 21 landmarks · crop + periodic full-frame scan.':'Body wrists: '+crops.length+' · raw detections: '+detections.length+' · tracked hands: 0. Palm toward camera, fingers spread.');
   }
  }catch(e){console.error(e);say('Wrist-guided hand tracking error: '+e.message);return;}
  const elapsed=performance.now()-started;
