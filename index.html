@@ -20,7 +20,7 @@
 <script>
 const video=document.querySelector('#video'),canvas=document.querySelector('#canvas'),ctx=canvas.getContext('2d'),statusEl=document.querySelector('#status'),camState=document.querySelector('#camState'),overlay=document.querySelector('#overlay'),start=document.querySelector('#start'),clear=document.querySelector('#clear'),soundBtn=document.querySelector('#sound'),noteEl=document.querySelector('#note'),hint=document.querySelector('#hint'),meter=document.querySelector('#meter');
 let stream=null,handDetector=null,poseDetector=null,frameTimer=0,audio=null,sound=true,strings=[],lastPluck=0;
-const handCrop=document.createElement('canvas');handCrop.width=256;handCrop.height=256;const handCropCtx=handCrop.getContext('2d');let scanRegions=[];
+const handCropCanvases=[document.createElement('canvas'),document.createElement('canvas')];for(const c of handCropCanvases){c.width=256;c.height=256;}let scanRegions=[];
 const FRAME_INTERVAL_MS=230;
 const handStates=new Map(),SMOOTHING=.42;let candidateTracks=[],stableCount=0,lastStableCount=0;
 const CONNECTIONS=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[0,17],[17,18],[18,19],[19,20],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17]];
@@ -60,15 +60,16 @@ function findPosePoint(poses,name){
  const k=poses?.[0]?.keypoints?.find(p=>p.name===name);
  return k&&((k.score??0)>.2)?k:null;
 }
-function makeWristCrop(wrist,elbow){
+function makeWristCrop(wrist,elbow,slot){
  const vw=video.videoWidth,vh=video.videoHeight,side=Math.min(vw,vh)*.52;
  let dx=0,dy=0;
  if(elbow){dx=wrist.x-elbow.x;dy=wrist.y-elbow.y;const n=Math.hypot(dx,dy)||1;dx=dx/n;dy=dy/n;}
  const cx=wrist.x+dx*side*.10,cy=wrist.y+dy*side*.10;
  const sx=Math.max(0,Math.min(vw-side,cx-side/2)),sy=Math.max(0,Math.min(vh-side,cy-side/2));
- handCropCtx.clearRect(0,0,256,256);
- handCropCtx.drawImage(video,sx,sy,side,side,0,0,256,256);
- return {sx,sy,side,region:{x:sx/vw,y:sy/vh,w:side/vw,h:side/vh}};
+ const cropCanvas=handCropCanvases[slot],cropCtx=cropCanvas.getContext('2d');
+ cropCtx.clearRect(0,0,256,256);
+ cropCtx.drawImage(video,sx,sy,side,side,0,0,256,256);
+ return {canvas:cropCanvas,sx,sy,side,region:{x:sx/vw,y:sy/vh,w:side/vw,h:side/vh}};
 }
 async function frame(){
  if(!stream||!handDetector||!poseDetector)return;
@@ -80,10 +81,10 @@ async function frame(){
     {wrist:findPosePoint(poses,'left_wrist'),elbow:findPosePoint(poses,'left_elbow')},
     {wrist:findPosePoint(poses,'right_wrist'),elbow:findPosePoint(poses,'right_elbow')}
    ];
-   const crops=wrists.filter(v=>v.wrist).map(v=>makeWristCrop(v.wrist,v.elbow));
+   const crops=wrists.filter(v=>v.wrist).map((v,i)=>makeWristCrop(v.wrist,v.elbow,i));
    const detections=[];
    if(crops.length){
-    const results=await Promise.all(crops.map(()=>handDetector.estimateHands(handCrop,{flipHorizontal:false})));
+    const results=await Promise.all(crops.map(()=>handDetector.estimateHands(crop.canvas,{flipHorizontal:false})));
     results.forEach((hands,i)=>{
      const crop=crops[i];
      for(const hand of hands){
