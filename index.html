@@ -61,7 +61,7 @@ function findPosePoint(poses,name){
  return k&&((k.score??0)>.2)?k:null;
 }
 function makeWristCrop(wrist,elbow,slot){
- const vw=video.videoWidth,vh=video.videoHeight,side=Math.min(vw,vh)*.52;
+ const vw=video.videoWidth,vh=video.videoHeight,side=Math.min(vw,vh)*.68;
  let dx=0,dy=0;
  if(elbow){dx=wrist.x-elbow.x;dy=wrist.y-elbow.y;const n=Math.hypot(dx,dy)||1;dx=dx/n;dy=dy/n;}
  const cx=wrist.x+dx*side*.10,cy=wrist.y+dy*side*.10;
@@ -96,11 +96,16 @@ async function frame(){
       detections.push({keypoints,handedness:hand.handedness,score:hand.score});
      }
     });
-   }else{
-    detections.push(...await handDetector.estimateHands(video,{flipHorizontal:false}).then(h=>h.map(hand=>({
-     keypoints:(hand.keypoints||[]).map(p=>({x:p.x/(video.videoWidth||1),y:p.y/(video.videoHeight||1),z:p.z||0})),
-     handedness:hand.handedness,score:hand.score
-    }))));
+   }
+   // Full-frame fallback is important when the body wrist estimate is off-screen
+   // or the wrist crop misses the palm. It also lets us compare crop vs full view.
+   if(!detections.length){
+    const fullHands=await handDetector.estimateHands(video,{flipHorizontal:false});
+    for(const hand of fullHands){
+     detections.push({keypoints:(hand.keypoints||[]).map(p=>({
+      x:p.x/(video.videoWidth||1),y:p.y/(video.videoHeight||1),z:p.z||0
+     })),handedness:hand.handedness,score:hand.score});
+    }
    }
    const multiHandLandmarks=[],multiHandedness=[];
    for(const hand of detections){
@@ -113,13 +118,13 @@ async function frame(){
    scanRegions=crops.map(c=>c.region);
    draw({multiHandLandmarks,multiHandedness},poseArray(poses));
    const count=multiHandLandmarks.length;
-   say(count?'Wrist-guided hand scan · '+count+' hand'+(count===1?'':'s')+' · 21 landmarks each · ~230ms target.':'Body detected · scanning close-up regions around '+crops.length+' wrist'+(crops.length===1?'':'s')+' for fingers…');
+   say(count?'FINGERS FOUND: '+count+' hand · 21 landmarks · pinch thumb + index finger.':'Body wrists: '+crops.length+' · crop detections: '+detections.length+' · valid 21-point hands: 0. Move an open hand fully into view, palm facing camera.');
   }
  }catch(e){console.error(e);say('Wrist-guided hand tracking error: '+e.message);return;}
  const elapsed=performance.now()-started;
  frameTimer=setTimeout(frame,Math.max(0,FRAME_INTERVAL_MS-elapsed));
 }
-async function startCamera(){start.disabled=true;start.textContent='Starting…';say('Checking camera access…');try{if(!window.isSecureContext)throw new Error('Open the HTTPS GitHub Pages address, not a downloaded file.');if(!navigator.mediaDevices?.getUserMedia)throw new Error('Camera access is unavailable in this browser. Open the page in Chrome.');if(!window.tf||!window.handPoseDetection||!window.poseDetection)throw new Error('TensorFlow tracking libraries did not load. Check the connection and reload.');say('Requesting camera permission…');stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'user'},width:{ideal:640},height:{ideal:480},frameRate:{ideal:24,max:30}}});video.srcObject=stream;say('Camera connected — starting video…');await video.play();await new Promise((resolve,reject)=>{if(video.videoWidth)return resolve();const timer=setTimeout(()=>reject(new Error('Camera opened but video did not start. Check camera permission and close other camera apps.')),10000);video.addEventListener('loadedmetadata',()=>{clearTimeout(timer);resolve()},{once:true});video.addEventListener('error',()=>{clearTimeout(timer);reject(new Error('Camera video could not start.'))},{once:true})});canvas.width=video.videoWidth||640;canvas.height=video.videoHeight||480;say('Loading TensorFlow.js hand and body models…');await tf.setBackend('webgl');await tf.ready();handDetector=await handPoseDetection.createDetector(handPoseDetection.SupportedModels.MediaPipeHands,{runtime:'tfjs',modelType:'lite',maxHands:1});poseDetector=await poseDetection.createDetector(poseDetection.SupportedModels.MoveNet,{modelType:poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING});overlay.style.display='none';clear.disabled=false;camState.textContent='● CAMERA LIVE';start.textContent='Camera ready';say('Wrist-guided hand tracking ready. Keep wrists and hands visible.');if(audio?.state==='suspended')await audio.resume();frame()}catch(e){console.error(e);say((e.name||'Error')+': '+e.message);if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}start.disabled=false;start.textContent='Try camera again'}}
+async function startCamera(){start.disabled=true;start.textContent='Starting…';say('Checking camera access…');try{if(!window.isSecureContext)throw new Error('Open the HTTPS GitHub Pages address, not a downloaded file.');if(!navigator.mediaDevices?.getUserMedia)throw new Error('Camera access is unavailable in this browser. Open the page in Chrome.');if(!window.tf||!window.handPoseDetection||!window.poseDetection)throw new Error('TensorFlow tracking libraries did not load. Check the connection and reload.');say('Requesting camera permission…');stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'user'},width:{ideal:640},height:{ideal:480},frameRate:{ideal:24,max:30}}});video.srcObject=stream;say('Camera connected — starting video…');await video.play();await new Promise((resolve,reject)=>{if(video.videoWidth)return resolve();const timer=setTimeout(()=>reject(new Error('Camera opened but video did not start. Check camera permission and close other camera apps.')),10000);video.addEventListener('loadedmetadata',()=>{clearTimeout(timer);resolve()},{once:true});video.addEventListener('error',()=>{clearTimeout(timer);reject(new Error('Camera video could not start.'))},{once:true})});canvas.width=video.videoWidth||640;canvas.height=video.videoHeight||480;say('Loading TensorFlow.js hand and body models…');await tf.setBackend('webgl');await tf.ready();handDetector=await handPoseDetection.createDetector(handPoseDetection.SupportedModels.MediaPipeHands,{runtime:'tfjs',modelType:'full',maxHands:2});poseDetector=await poseDetection.createDetector(poseDetection.SupportedModels.MoveNet,{modelType:poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING});overlay.style.display='none';clear.disabled=false;camState.textContent='● CAMERA LIVE';start.textContent='Camera ready';say('Wrist-guided hand tracking ready. Keep wrists and hands visible.');if(audio?.state==='suspended')await audio.resume();frame()}catch(e){console.error(e);say((e.name||'Error')+': '+e.message);if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}start.disabled=false;start.textContent='Try camera again'}}
 start.addEventListener('click',startCamera);clear.addEventListener('click',()=>{strings=[];hint.textContent='Strings cleared';ctx.clearRect(0,0,canvas.width,canvas.height)});soundBtn.addEventListener('click',()=>{sound=!sound;soundBtn.textContent='Sound: '+(sound?'on':'off');if(sound)play(440,.25)});window.addEventListener('pagehide',()=>{clearTimeout(frameTimer);handDetector?.dispose?.();poseDetector?.dispose?.();stream?.getTracks().forEach(t=>t.stop())});
 </script>
 </body></html>
