@@ -58,10 +58,16 @@ function poseArray(poses){
  return out;
 }
 function updateHandTracks(detections,now){
- const used=new Set(),alpha=.58;
+ const used=new Set(),alpha=.58,clean=[];
+ // Collapse near-identical detections before updating persistent tracks.
  for(const hand of detections){
   if(hand.keypoints.length!==21)continue;
-  const wrist=hand.keypoints[0];let best=null,bestD=.22;
+  const wrist=hand.keypoints[0];
+  if(clean.some(h=>Math.hypot(h.keypoints[0].x-wrist.x,h.keypoints[0].y-wrist.y)<.12))continue;
+  clean.push(hand);
+ }
+ for(const hand of clean.slice(0,2)){
+  const wrist=hand.keypoints[0];let best=null,bestD=.30;
   for(const track of handTracks){if(used.has(track.id))continue;const d=Math.hypot(track.points[0].x-wrist.x,track.points[0].y-wrist.y);if(d<bestD){bestD=d;best=track;}}
   if(!best){best={id:nextTrackId++,points:hand.keypoints.map(p=>({...p})),velocity:hand.keypoints.map(()=>({x:0,y:0,z:0})),lastSeen:now,handedness:hand.handedness||'Unknown'};handTracks.push(best);}
   const dt=Math.max(.04,Math.min(.35,(now-best.lastSeen)/1000));
@@ -72,10 +78,11 @@ function updateHandTracks(detections,now){
   }
   best.lastSeen=now;best.handedness=hand.handedness||best.handedness;used.add(best.id);
  }
- for(let i=handTracks.length-1;i>=0;i--)if(now-handTracks[i].lastSeen>430)handTracks.splice(i,1);
- return handTracks.filter(t=>now-t.lastSeen<260).map(t=>{
-  const age=(now-t.lastSeen)/1000,lead=Math.min(.12,age*.55);
-  return t.points.map((p,i)=>({x:p.x+ t.velocity[i].x*lead,y:p.y+t.velocity[i].y*lead,z:p.z}));
+ // Drop stale ghost tracks quickly; never render more than two hands.
+ for(let i=handTracks.length-1;i>=0;i--)if(now-handTracks[i].lastSeen>190)handTracks.splice(i,1);
+ return handTracks.filter(t=>now-t.lastSeen<165).slice(0,2).map(t=>{
+  const age=(now-t.lastSeen)/1000,lead=Math.min(.07,age*.4);
+  return t.points.map((p,i)=>({x:p.x+t.velocity[i].x*lead,y:p.y+t.velocity[i].y*lead,z:p.z}));
  });
 }
 function findPosePoint(poses,name){
