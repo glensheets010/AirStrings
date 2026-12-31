@@ -84,7 +84,7 @@ async function frame(){
    const crops=wrists.filter(v=>v.wrist).map((v,i)=>makeWristCrop(v.wrist,v.elbow,i));
    const detections=[];
    if(crops.length){
-    const results=await Promise.all(crops.map(()=>handDetector.estimateHands(crop.canvas,{flipHorizontal:false})));
+    const results=await Promise.all(crops.map(crop=>handDetector.estimateHands(crop.canvas,{flipHorizontal:false})));
     results.forEach((hands,i)=>{
      const crop=crops[i];
      for(const hand of hands){
