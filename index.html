@@ -108,30 +108,26 @@ async function frame(){
    ];
    const crops=wrists.filter(v=>v.wrist).map((v,i)=>makeWristCrop(v.wrist,v.elbow,i));
    const detections=[];
-   if(crops.length){
-    const results=await Promise.all(crops.map(crop=>handDetector.estimateHands(crop.canvas,{flipHorizontal:false})));
-    results.forEach((hands,i)=>{
+   // Primary pass: detect hands on the full camera frame every update.
+   // Wrist crops are a recovery pass only when the full-frame model misses.
+   const fullHands=await handDetector.estimateHands(video,{flipHorizontal:false});
+   for(const hand of fullHands){
+    detections.push({keypoints:(hand.keypoints||[]).map(p=>({
+     x:p.x/(video.videoWidth||1),y:p.y/(video.videoHeight||1),z:p.z||0
+    })),handedness:hand.handedness,score:hand.score});
+   }
+   if(!detections.length&&crops.length){
+    const cropResults=await Promise.all(crops.map(crop=>handDetector.estimateHands(crop.canvas,{flipHorizontal:false})));
+    cropResults.forEach((hands,i)=>{
      const crop=crops[i];
      for(const hand of hands){
-      const keypoints=(hand.keypoints||[]).map(p=>({
+      detections.push({keypoints:(hand.keypoints||[]).map(p=>({
        x:(crop.sx+(p.x/256)*crop.side)/(video.videoWidth||1),
        y:(crop.sy+(p.y/256)*crop.side)/(video.videoHeight||1),
        z:p.z||0
-      }));
-      detections.push({keypoints,handedness:hand.handedness,score:hand.score});
+      })),handedness:hand.handedness,score:hand.score});
      }
     });
-   }
-   // Periodic full-frame scan supplements wrist crops, even when a crop
-   // reports something: the crop can lock onto a false/partial hand region.
-   const fullFrameCheck=(Math.floor(performance.now()/120)%3===0);
-   if(!detections.length||fullFrameCheck){
-    const fullHands=await handDetector.estimateHands(video,{flipHorizontal:false});
-    for(const hand of fullHands){
-     detections.push({keypoints:(hand.keypoints||[]).map(p=>({
-      x:p.x/(video.videoWidth||1),y:p.y/(video.videoHeight||1),z:p.z||0
-     })),handedness:hand.handedness,score:hand.score});
-    }
    }
    const multiHandLandmarks=[],multiHandedness=[];
    for(const hand of detections){
