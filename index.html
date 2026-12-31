@@ -22,7 +22,8 @@ const video=document.querySelector('#video'),canvas=document.querySelector('#can
 let stream=null,handDetector=null,poseDetector=null,frameTimer=0,audio=null,sound=true,strings=[],lastPluck=0;
 const handCropCanvases=[document.createElement('canvas'),document.createElement('canvas')];for(const c of handCropCanvases){c.width=256;c.height=256;}let scanRegions=[];
 const FRAME_INTERVAL_MS=230;
-const handStates=new Map(),SMOOTHING=.42;let candidateTracks=[],stableCount=0,lastStableCount=0;
+const handStates=new Map(),SMOOTHING=.28;
+const cropCenters=[null,null];let candidateTracks=[],stableCount=0,lastStableCount=0;
 const CONNECTIONS=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[0,17],[17,18],[18,19],[19,20],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17]];
 function say(s){statusEl.textContent=s}
 function point(l){return{x:l.x*canvas.width,y:l.y*canvas.height}}
@@ -39,8 +40,8 @@ function drawSkeleton(p,accent){ctx.lineWidth=Math.max(4,canvas.width*.006);ctx.
 function drawBody(pose){if(!pose)return;const xy=i=>({x:pose[i].x*canvas.width,y:pose[i].y*canvas.height});const links=[[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];ctx.save();ctx.strokeStyle='rgba(102,166,255,.78)';ctx.fillStyle='#7da8ff';ctx.lineWidth=Math.max(3,canvas.width*.005);for(const [a,b] of links){if((pose[a]?.visibility??0)>.35&&(pose[b]?.visibility??0)>.35){const p=xy(a),q=xy(b);ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke();}}for(const i of [11,12,13,14,15,16,23,24]){if((pose[i]?.visibility??0)>.35){const p=xy(i);ctx.beginPath();ctx.arc(p.x,p.y,Math.max(5,canvas.width*.007),0,Math.PI*2);ctx.fill();}}ctx.restore();}
 function draw(results,poseLandmarks=null){if(!canvas.width||!canvas.height){canvas.width=video.videoWidth||640;canvas.height=video.videoHeight||480;}ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);drawBody(poseLandmarks);ctx.save();ctx.strokeStyle='rgba(255,190,90,.9)';ctx.lineWidth=3;for(const r of scanRegions)ctx.strokeRect(r.x*canvas.width,r.y*canvas.height,r.w*canvas.width,r.h*canvas.height);ctx.restore();const all=stableDetections(results);stableCount=all.length;const seen=new Set();camState.textContent='● CAMERA LIVE · '+all.length+' HAND'+(all.length===1?'':'S');const now=performance.now();if(all.length){ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle='#65f5df';ctx.font='bold 18px system-ui';ctx.fillText('LANDMARKS: '+all.length+' · '+(all.length*21),12,28);ctx.restore()}
 for(let h=0;h<all.length;h++){const originalIndex=all[h].index;const detectedLabel=results.multiHandedness?.[originalIndex]?.label||('hand-'+h),label=detectedLabel==='Left'?'Right':detectedLabel==='Right'?'Left':detectedLabel,key=label;seen.add(key);const raw=all[h].lm,smooth=smoothLandmarks(key,raw),p=smooth.map(point),thumb=p[4],index=p[8],palmWidth=Math.max(1,dist(p[5],p[17])),gap=dist(thumb,index)/palmWidth;let state=handStates.get(key)||{pinched:false,anchor:null,lastSeen:now};state.landmarks=smooth;state.lastSeen=now;
-const pinched=state.pinched?gap<.68:gap<.48;drawSkeleton(p,label==='Left'?'#62f5df':'#ffbc75');ctx.fillStyle='#ff2d55';for(const q of p){ctx.beginPath();ctx.arc(q.x,q.y,Math.max(5,canvas.width*.008),0,Math.PI*2);ctx.fill()}
-if(pinched&&!state.pinched){state.anchor={...index};hint.textContent=label+' hand: move while pinching, then release to set a string'}
+const pinched=state.pinched?gap<.76:gap<.54;drawSkeleton(p,label==='Left'?'#62f5df':'#ffbc75');ctx.fillStyle='#ff2d55';for(const q of p){ctx.beginPath();ctx.arc(q.x,q.y,Math.max(4,canvas.width*.006),0,Math.PI*2);ctx.fill()}ctx.fillStyle='#ffffff';for(const tip of [4,8,12,16,20]){ctx.beginPath();ctx.arc(p[tip].x,p[tip].y,Math.max(7,canvas.width*.009),0,Math.PI*2);ctx.fill()}
+if(pinched&&!state.pinched){state.anchor={...index};hint.textContent=label+' PINCH detected · move while pinching, then release to set a string'}
 if(pinched&&state.anchor){ctx.beginPath();ctx.moveTo(state.anchor.x,state.anchor.y);ctx.lineTo(index.x,index.y);ctx.strokeStyle='#b18cff';ctx.lineWidth=Math.max(4,canvas.width*.004);ctx.stroke()}
 if(!pinched&&state.pinched&&state.anchor){const len=dist(state.anchor,index);if(len>canvas.width*.012){const freq=Math.max(90,Math.min(900,900-(len/canvas.width)*900));strings.push({a:state.anchor,b:{...index},freq,created:now});hint.textContent='String created — open your pinch, then pinch again to create another';play(freq,.3)}else{hint.textContent='Pinch, move your hand farther, then release to create a longer string'}state.anchor=null}
 state.pinched=pinched;state.lastSeen=now;handStates.set(key,state);
@@ -64,7 +65,10 @@ function makeWristCrop(wrist,elbow,slot){
  const vw=video.videoWidth,vh=video.videoHeight,side=Math.min(vw,vh)*.68;
  let dx=0,dy=0;
  if(elbow){dx=wrist.x-elbow.x;dy=wrist.y-elbow.y;const n=Math.hypot(dx,dy)||1;dx=dx/n;dy=dy/n;}
- const cx=wrist.x+dx*side*.10,cy=wrist.y+dy*side*.10;
+ let cx=wrist.x+dx*side*.10,cy=wrist.y+dy*side*.10;
+ const previous=cropCenters[slot];
+ if(previous){cx=previous.x*.68+cx*.32;cy=previous.y*.68+cy*.32;}
+ cropCenters[slot]={x:cx,y:cy};
  const sx=Math.max(0,Math.min(vw-side,cx-side/2)),sy=Math.max(0,Math.min(vh-side,cy-side/2));
  const cropCanvas=handCropCanvases[slot],cropCtx=cropCanvas.getContext('2d');
  cropCtx.clearRect(0,0,256,256);
@@ -118,7 +122,7 @@ async function frame(){
    scanRegions=crops.map(c=>c.region);
    draw({multiHandLandmarks,multiHandedness},poseArray(poses));
    const count=multiHandLandmarks.length;
-   say(count?'FINGERS FOUND: '+count+' hand · 21 landmarks · pinch thumb + index finger.':'Body wrists: '+crops.length+' · crop detections: '+detections.length+' · valid 21-point hands: 0. Move an open hand fully into view, palm facing camera.');
+   say(count?'FINGERS TRACKED: '+count+' hand · 21 landmarks · pinch thumb + index finger.':'Body wrists: '+crops.length+' · raw hand detections: '+detections.length+' · valid 21-point hands: 0. Show open palm clearly.');
   }
  }catch(e){console.error(e);say('Wrist-guided hand tracking error: '+e.message);return;}
  const elapsed=performance.now()-started;
