@@ -20,8 +20,8 @@
 <script>
 const video=document.querySelector('#video'),canvas=document.querySelector('#canvas'),ctx=canvas.getContext('2d'),statusEl=document.querySelector('#status'),camState=document.querySelector('#camState'),overlay=document.querySelector('#overlay'),start=document.querySelector('#start'),clear=document.querySelector('#clear'),soundBtn=document.querySelector('#sound'),noteEl=document.querySelector('#note'),hint=document.querySelector('#hint'),meter=document.querySelector('#meter');
 let stream=null,handDetector=null,poseDetector=null,frameTimer=0,audio=null,sound=true,strings=[],lastPluck=0;
-const handCropCanvases=[document.createElement('canvas'),document.createElement('canvas')];for(const c of handCropCanvases){c.width=256;c.height=256;}let scanRegions=[];
-const FRAME_INTERVAL_MS=230;
+const handCropCanvases=[document.createElement('canvas'),document.createElement('canvas')];for(const c of handCropCanvases){c.width=256;c.height=256;}let scanRegions=[];let lastGoodHands=[],lastGoodHandsAt=0;
+const FRAME_INTERVAL_MS=120;
 const handStates=new Map(),SMOOTHING=.28;
 const cropCenters=[null,null];let candidateTracks=[],stableCount=0,lastStableCount=0;
 const CONNECTIONS=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[0,17],[17,18],[18,19],[19,20],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17]];
@@ -62,7 +62,7 @@ function findPosePoint(poses,name){
  return k&&((k.score??0)>.2)?k:null;
 }
 function makeWristCrop(wrist,elbow,slot){
- const vw=video.videoWidth,vh=video.videoHeight,side=Math.min(vw,vh)*.68;
+ const vw=video.videoWidth,vh=video.videoHeight,side=Math.min(vw,vh)*.82;
  let dx=0,dy=0;
  if(elbow){dx=wrist.x-elbow.x;dy=wrist.y-elbow.y;const n=Math.hypot(dx,dy)||1;dx=dx/n;dy=dy/n;}
  let cx=wrist.x+dx*side*.10,cy=wrist.y+dy*side*.10;
@@ -119,10 +119,14 @@ async function frame(){
     multiHandLandmarks.push(hand.keypoints);
     multiHandedness.push({label:hand.handedness||'Unknown',score:hand.score||1});
    }
+   const now=performance.now();
+   if(multiHandLandmarks.length){lastGoodHands=multiHandLandmarks.map(hand=>hand.map(p=>({...p})));lastGoodHandsAt=now;}
+   const usingHold=!multiHandLandmarks.length&&lastGoodHands.length&&now-lastGoodHandsAt<360;
+   const visibleHands=usingHold?lastGoodHands:multiHandLandmarks;
    scanRegions=crops.map(c=>c.region);
-   draw({multiHandLandmarks,multiHandedness},poseArray(poses));
-   const count=multiHandLandmarks.length;
-   say(count?'FINGERS TRACKED: '+count+' hand · 21 landmarks · pinch thumb + index finger.':'Body wrists: '+crops.length+' · raw hand detections: '+detections.length+' · valid 21-point hands: 0. Show open palm clearly.');
+   draw({multiHandLandmarks:visibleHands,multiHandedness:usingHold?visibleHands.map(()=>({label:'Unknown',score:1})):multiHandedness},poseArray(poses));
+   const count=visibleHands.length;
+   say(count?'FINGERS TRACKED: '+count+' hand · 21 landmarks · '+(usingHold?'briefly holding last frame':'live')+' · faster scan target 120ms.':'Body wrists: '+crops.length+' · raw hand detections: '+detections.length+' · valid 21-point hands: 0. Show open palm clearly.');
   }
  }catch(e){console.error(e);say('Wrist-guided hand tracking error: '+e.message);return;}
  const elapsed=performance.now()-started;
